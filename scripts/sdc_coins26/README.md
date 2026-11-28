@@ -4,7 +4,7 @@ These scripts reproduce the compute-in-memory case study of
 
 > S. T. Ahmed, B. Farahani, K. Chakrabarty, F. Firouzi, "Space Data Centers (SDCs): Rethinking Computing Infrastructure Beyond Earth," IEEE COINS 2026, doi:10.1109/COINS69995.2026.11715566
 
-**The step-by-step tutorial is [docs/tutorials/5_space_ai.md](../../docs/tutorials/5_space_ai.md).**
+**Step-by-step instructions, settings and troubleshooting: [docs/reproducing_the_papers.md](../../docs/reproducing_the_papers.md#space-data-centers-coins-2026).** The Python API of the space models is taught in [tutorial 5](../../docs/tutorials/5_space_ai.md).
 
 | Script | What it does | Time on 8 RTX A5500 GPUs |
 |---|---|---|

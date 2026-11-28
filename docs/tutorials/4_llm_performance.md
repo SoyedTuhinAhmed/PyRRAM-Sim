@@ -2,7 +2,7 @@
 
 **Goal:** measure how well a language model still works on a chip with broken cells, drift and read noise, and win the performance back with fault-tolerant experts that the chip itself selects.
 **Time:** an NVIDIA GPU is recommended for training the experts. Evaluation alone also runs on a 24 GB laptop.
-**Papers:** HAT-FI [18] and MoF-LoRA [17] (see [references](../references.md)).
+**Papers:** HAT-FI [18] and MoF-LoRA [17] (see the [bibliography](../bibliography.md)).
 **Before this:** [Tutorial 2](2_fault_tolerant_experts.md) (experts on an image network) and [Tutorial 3](3_llm_alignment.md) (how LLM results are measured).
 
 ## The idea

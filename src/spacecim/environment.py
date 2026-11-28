@@ -143,7 +143,9 @@ class SEU:
         device = slices[0].device
         gen = self._generator(device)
         n = self.n_devices()
-        lam = torch.tensor([self.rate * n * dt_days], dtype=torch.float64, device=gen.device)
+        # Apple MPS has no float64; float32 is exact enough for a Poisson rate
+        dtype = torch.float32 if gen.device.type == "mps" else torch.float64
+        lam = torch.tensor([self.rate * n * dt_days], dtype=dtype, device=gen.device)
         k = int(torch.poisson(lam, generator=gen).item())
         if k <= 0:
             return

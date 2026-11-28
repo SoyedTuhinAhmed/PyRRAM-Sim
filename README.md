@@ -8,13 +8,15 @@ New to the topic? Start with **[Concepts in 10 minutes](docs/concepts.md)**.
 
 ## Tutorials
 
+Each tutorial teaches the Python API step by step, with the output of every step, from a single layer to a full experiment.
+
 | I want to... | Tutorial | Paper | Needs |
 |---|---|---|---|
-| Run a network on a simulated chip and break some cells | [1. Your first chip simulation](docs/tutorials/1_first_simulation.md) | | any laptop, 10 min |
+| Run a network on a simulated chip and break some cells | [1. Your first chip simulation](docs/tutorials/1_first_simulation.md) | | any laptop, 15 min |
 | Protect a network with fault-tolerant experts | [2. Fault-tolerant experts](docs/tutorials/2_fault_tolerant_experts.md) | MoF-LoRA, HAT-FI | laptop, 15 min |
 | Check whether an LLM keeps its judgement on a chip (alignment) | [3. LLM alignment and HARD-DPO](docs/tutorials/3_llm_alignment.md) | HARD-DPO | 24 GB laptop or GPU, 45 min |
-| Measure an LLM's performance on a faulty chip and recover it | [4. LLM performance with experts](docs/tutorials/4_llm_performance.md) | HAT-FI | GPU |
-| Fly an AI chip through a year in orbit | [5. AI in space](docs/tutorials/5_space_ai.md) | Space Data Centers | NVIDIA GPUs, hours |
+| Measure an LLM's performance on a faulty chip and recover it | [4. LLM performance with experts](docs/tutorials/4_llm_performance.md) | HAT-FI | 24 GB laptop (about 2 hours) or GPU |
+| Fly an AI chip through a year in orbit | [5. AI in space](docs/tutorials/5_space_ai.md) | Space Data Centers | laptop, 10 min |
 
 ## Install
 
@@ -23,7 +25,7 @@ git clone https://github.com/SoyedTuhinAhmed/PyRRAM-Sim.git
 cd PyRRAM-Sim
 pip install torch torchvision          # everything
 pip install transformers datasets      # tutorials 3 and 4 (language models)
-pip install einops rasterio pyproj     # tutorial 5 (space)
+pip install einops rasterio pyproj     # reproducing the Space Data Centers paper
 ```
 
 Python 3.9 or newer.
@@ -50,7 +52,7 @@ PyRRAM-Sim comes with the commands to reproduce the main results of these papers
 |---|---|---|
 | **HARD-DPO** (IEEE TCAD 2026) | HARD-DPO removes **92%** of an LLM's preference flips on a noisy chip (paper: 94%) | [Tutorial 3](docs/tutorials/3_llm_alignment.md) |
 | **MoF-LoRA** (IEEE JETCAS 2026) and **HAT-FI** (IEEE VTS 2026) | Fault-tolerant experts bring a network with broken cells back from **10% to 90%** accuracy | [Tutorial 2](docs/tutorials/2_fault_tolerant_experts.md) |
-| **Space Data Centers** (IEEE COINS 2026) | **95%** of the paper's 532 results are reproduced within seed-to-seed variation | [Tutorial 5](docs/tutorials/5_space_ai.md) |
+| **Space Data Centers** (IEEE COINS 2026) | **95%** of the paper's 532 results are reproduced within seed-to-seed variation | [Reproducing selected papers](docs/reproducing_the_papers.md#space-data-centers-coins-2026) |
 
 We believe the small differences come from randomness: every simulated chip draws its own random errors (its *seed*), so two sets of chips never give exactly the same average. 95% is what a perfect reproduction scores, since even two runs of the same simulator agree on only about 95% of the points by this test. All commands, figures and details: **[Reproducing selected papers using PyRRAM-Sim](docs/reproducing_the_papers.md)**.
 
@@ -59,10 +61,10 @@ We believe the small differences come from randomness: every simulated chip draw
 | Page | What is in it |
 |---|---|
 | [Concepts](docs/concepts.md) | In-memory computing, every effect and method explained in plain words, glossary |
-| [Tutorials](#tutorials) | Five step-by-step guides |
+| [Tutorials](#tutorials) | Five step-by-step guides to the Python API |
 | [Reproducing selected papers using PyRRAM-Sim](docs/reproducing_the_papers.md) | How to reproduce each paper's main result, and how close our runs came |
-| [Reference](docs/reference.md) | All files, command-line options, the Python API, and the physical models |
-| [References](docs/references.md) | The papers the models are based on |
+| [Technical reference](docs/reference.md) | All files, command-line options, the Python API, and the physical models |
+| [Bibliography](docs/bibliography.md) | The papers the models are based on |
 
 ## Citing
 

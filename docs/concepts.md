@@ -64,7 +64,7 @@ Each one changes the weights a little, and the network loses accuracy. Most rese
 | **Fault-tolerant experts** | Train one small LoRA add-on per problem (one for programming error, one for drift, one for stuck cells, ...) | 2, 4 |
 | **MoF-LoRA** | Merge all experts into the weights before programming the chip | 2, 4 |
 | **Sparse-MoF** (HAT-FI) | Test the chip first (how many stuck cells? how much drift?) and switch on only the experts it needs | 2, 4 |
-| **Noise-aware training** | Add simulated chip noise during training, so the network learns to tolerate it | 3, 5 |
+| **Noise-aware training** | Add simulated chip noise during training, so the network learns to tolerate it | 2, 3, 4 |
 | **HARD-DPO** | Noise-aware training for the *alignment* of a language model (see section 6) | 3 |
 | **Weight clipping** | Cut off the few very large weights before mapping, so the others use the conductance range better | 3 |
 | **Drift compensation** | Measure how much the chip's outputs have shrunk, and scale them back up | 5 |
@@ -104,7 +104,7 @@ A high flip rate means the chip silently changes the model's judgement: the mode
 | EuroSAT | Satellite image dataset (10 land-use classes) used in tutorial 5 |
 | Expert | A small LoRA add-on trained against one non-ideality |
 | krad(Si) | Unit of radiation dose absorbed by silicon |
-| Presto | A small transformer for satellite data, used in tutorial 5 |
+| Presto | A small transformer for multispectral satellite data, used in the Space Data Centers paper |
 | Qwen2.5-0.5B-Instruct | A small instruction-tuned LLM used in tutorials 3 and 4 |
 | ResNet18 | A convolutional image network used in tutorials 1 and 2 |
 | Telemetry | Measurements of the chip's health (stuck cells, drift, noise, temperature) |

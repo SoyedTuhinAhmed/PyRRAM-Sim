@@ -1,4 +1,4 @@
-# References
+# Bibliography
 
 Papers and resources cited in the documentation.
 

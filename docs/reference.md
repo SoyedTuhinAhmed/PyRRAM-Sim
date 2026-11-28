@@ -1,6 +1,6 @@
-# Reference
+# Technical Reference
 
-The complete description of PyRRAM-Sim: files, command-line options, the Python API, and the physical models behind every simulated effect. For a gentle start, read the [tutorials](../README.md#tutorials) first. Numbers in brackets, such as [16], refer to the [list of references](references.md).
+The complete description of PyRRAM-Sim: files, command-line options, the Python API, and the physical models behind every simulated effect. For a gentle start, read the [tutorials](../README.md#tutorials) first. Numbers in brackets, such as [16], refer to the [bibliography](bibliography.md).
 
 ## Contents
 
@@ -46,7 +46,7 @@ The complete description of PyRRAM-Sim: files, command-line options, the Python 
 | `src/presto/` | Presto model [32] (MIT license), EuroSAT loader [33], fine-tuning and noise-aware LoRA |
 | `space_main.py` | Command line for the space case study: `build-cache`, `finetune`, `lora`, `mission`, `summarize`, `plot` |
 | `space_reproduce.py` | Runs the case-study configurations over seeds on several GPUs |
-| `scripts/sdc_coins26/` | Step-by-step shell scripts and tutorial reproducing the COINS'26 case study (download, cache, training, missions, comparison with the paper) |
+| `scripts/sdc_coins26/` | Step-by-step shell scripts reproducing the COINS'26 case study (download, cache, training, missions, comparison with the paper) |
 | `src/spacecim/paper_coins26.json` | The paper's 10-seed results for every point, used by `space_main.py summarize` |
 
 ## Command-line options

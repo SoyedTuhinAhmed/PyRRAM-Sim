@@ -2,7 +2,7 @@
 
 **Goal:** measure how often a noisy RRAM chip reverses a language model's preferences, then train the model with HARD-DPO so that it stops happening.
 **Time:** about 45 minutes on a laptop with 24 GB of memory (Apple M-series), faster on an NVIDIA GPU.
-**Paper:** HARD-DPO [16] (see [references](../references.md)).
+**Paper:** HARD-DPO [16] (see the [bibliography](../bibliography.md)).
 **New terms:** instruction-tuned model, preference pair, flip rate, DPO, weight clipping. See [Concepts](../concepts.md) sections 5 and 6.
 
 ## The idea
