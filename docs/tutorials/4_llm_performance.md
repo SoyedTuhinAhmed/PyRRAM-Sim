@@ -1,95 +1,237 @@
 # Tutorial 4: An LLM on a Faulty Chip, Rescued by Experts (HAT-FI)
 
-**Goal:** measure how well a language model still works on a chip with broken cells, drift and read noise, and win the performance back with fault-tolerant experts that the chip itself selects.
-**Time:** an NVIDIA GPU is recommended for training the experts. Evaluation alone also runs on a 24 GB laptop.
+This tutorial combines the previous two. The model is the LLM of [tutorial 3](3_llm_alignment.md); the chip now has everything of [tutorial 1](1_first_simulation.md): broken cells, programming error, drift and read noise. The protection is the expert bank of [tutorial 2](2_fault_tolerant_experts.md), trained on preference pairs, deployed as MoF-LoRA or selected by the chip itself (Sparse-MoF), as in the HAT-FI paper.
+
+**You will learn to:**
+
+* evaluate an LLM's preferences on a chip with every non-ideality at once;
+* train the expert chain on an LLM with a preference (DPO) objective;
+* let Sparse-MoF choose the experts per chip inside `evaluate_flip_rate`;
+* compare MoF-LoRA and Sparse-MoF on a damaged and on a healthy chip.
+
+**Time:** about 50 minutes on an NVIDIA GPU (the outputs below come from an RTX A5500 with 24 GB), most of it for training the four experts; several hours on a laptop.
 **Papers:** HAT-FI [18] and MoF-LoRA [17] (see the [bibliography](../bibliography.md)).
-**Before this:** [Tutorial 2](2_fault_tolerant_experts.md) (experts on an image network) and [Tutorial 3](3_llm_alignment.md) (how LLM results are measured).
+**Before this:** [tutorial 2](2_fault_tolerant_experts.md) and [tutorial 3](3_llm_alignment.md).
 
-## The idea
+## 1. Setup
 
-This tutorial combines the previous two. The model is the LLM of tutorial 3; the protection is the expert method of tutorial 2:
+As in tutorial 3:
 
-* four experts (`prog`, `drift`, `saf`, `read`), each a small LoRA add-on trained against one problem;
-* **Sparse-MoF**: the chip is tested (stuck-cell rate, drift, read noise) and only the experts it needs are switched on;
-* **MoF-LoRA**: all experts merged into the weights, for comparison.
+```python
+import sys
+sys.path.insert(0, "src")
 
-Performance is measured as in tutorial 3: **RRAM acc** (how often the model on the chip prefers the better answer) next to **clean acc** (the same on a normal computer), and the **flip rate**.
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from pytorchrram import PyRRAMSimulator
+from alignment import (PreferenceScorer, load_ultrafeedback, evaluate_flip_rate,
+                       dpo_expert_loss, batches, HardDPOConfig)
+import lora
+import mof
 
-## The chip
+device = torch.device("cuda" if torch.cuda.is_available() else
+                      "mps" if torch.backends.mps.is_available() else "cpu")
+name = "Qwen/Qwen2.5-0.5B-Instruct"
+tok = AutoTokenizer.from_pretrained(name)
+llm = AutoModelForCausalLM.from_pretrained(name, dtype=torch.float32).to(device).eval()
+for p in llm.parameters():
+    p.requires_grad_(False)
+pairs = load_ultrafeedback("test_prefs", n=100)
+scorer = PreferenceScorer(tok, max_length=1024, batch_size=8)
+```
 
-All steps use the same simulated chip, given by these options:
+## 2. The faulty chip
 
-| Option | Meaning |
+One chip, used in every step:
+
+```python
+stuck = {"p_on": 0.015, "p_off": 0.015, "fault_seed": 7}   # 3% stuck cells
+relax = {"alpha_ind": 0.0}
+drift = {"relative_drift": 0.05}                           # 5% drift
+prog_alpha = 0.004                                         # 0.4% programming error
+read_alpha = 0.005                                         # 0.5% read noise
+
+
+def make_chip(model):
+    sim = PyRRAMSimulator(model, G_min=1e-6, G_max=100e-6, n_levels=256, device=device,
+                          target_modules=lora.DEFAULT_TARGET_MODULES, exclude_modules=("lm_head",),
+                          copy_model=False, low_memory=True)
+    sim.set_read_noise(read_alpha)
+    return sim
+
+
+def report(res):
+    r = res["per_alpha"][str(prog_alpha)]
+    print(f"preference accuracy: computer {r['clean_acc']['mean']:.2f}%, chip {r['hw_acc']['mean']:.2f}%, "
+          f"flip rate {r['flip_rate']['mean']:.2f}% +- {r['flip_rate']['ci95']:.2f}")
+```
+
+HAT-FI switches its stuck-cell expert on from 2% stuck cells, so 3% makes sure the chip's test sees them. `fault_seed=7` fixes which cells are broken. Measure the unprotected model on three such chips (same fault map, different programming error, drift and read noise). `evaluate_flip_rate` takes the other non-idealities as arguments; the read noise is set on the simulator:
+
+```python
+sim = make_chip(llm)
+unprotected = evaluate_flip_rate(sim, scorer, pairs, alphas=(prog_alpha,), n_chips=3,
+                                 stuck_at_params=stuck, relaxation_params=relax, drift_params=drift)
+report(unprotected)
+```
+
+```
+[PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
+alpha=0.004 chip 1/3: flip=54.72% clean=54.1% hw=40.8%
+alpha=0.004 chip 2/3: flip=49.06% clean=54.1% hw=54.1%
+alpha=0.004 chip 3/3: flip=32.08% clean=54.1% hw=62.2%
+preference accuracy: computer 54.08%, chip 52.38%, flip rate 45.28% +- 13.33
+```
+
+On this chip, 45% of the preference orderings flip, almost three times as many as with 0.8% programming error alone in tutorial 3 (16%). The three chips share the same broken cells but differ in programming error, drift and read noise, and their flip rates range from 32% to 55%. The average preference accuracy (52.4%) is close to the computer's (54.1%), and on the third chip it is even higher (62%): accuracy alone would hide that the chip changed almost half of the model's judgements.
+
+## 3. Add the expert bank
+
+As in tutorial 2, but now on the projection layers of the LLM. The simulator has to see the expert bank, so build a new one after `add_lora`, and inject the stuck cells that the `saf` expert will learn:
+
+```python
+del sim
+adapted = lora.add_lora(llm, lora.DEFAULT_TARGET_MODULES)
+print(len(adapted), "layers adapted")
+sim = make_chip(llm)
+counts = sim.apply_stuck_at_faults(**stuck)              # the chip whose faults the saf expert learns
+print(f"stuck cells: {counts['rate_stuck_on'] + counts['rate_stuck_off']:.2%}")
+print(mof.RECIPES["hat-fi-llm"])
+```
+
+```
+168 layers adapted
+stuck cells: 3.00%
+{'rank': 64, 'lora_alpha': 128, 'prog': 0.06, 'drift': 0.03, 'p_saf': 0.02, 'read': 0.03, 'temp': 0.06, 'prog_target': 'effective'}
+```
+
+The `hat-fi-llm` recipe has the settings of HAT-FI for Llama-3.1-8B-Instruct: rank 64, `lora_alpha` 128, and much weaker training noise than for the ResNet of tutorial 2 (`prog=0.06`: 6% of the weights' standard deviation), because a language model is more sensitive to noise.
+
+## 4. Train the experts
+
+In tutorial 2 the experts learned image classification. Here they learn the preference task of tutorial 3: `dpo_expert_loss` turns the HARD-DPO objective into a `loss_fn(model, batch)` for the `mof` trainers, and `batches` yields shuffled batches of encoded pairs forever. `mof.train_experts` then trains the four experts in their pipeline order, `prog → drift → saf`, then `read`, exactly like sections 5 to 8 of tutorial 2:
+
+```python
+train_scorer = PreferenceScorer(tok, max_length=512, batch_size=2)
+train_pairs = train_scorer.encode(load_ultrafeedback("train_prefs", n=2000))
+loss_fn = dpo_expert_loss(train_scorer, HardDPOConfig())
+
+llm.config.use_cache = False
+llm.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+history = mof.train_experts(llm, loss_fn, batches(train_pairs, batch_size=2), steps=500,
+                            experts=("prog", "drift", "saf", "read"), recipe="hat-fi-llm", sim=sim,
+                            train_mode=True, log_every=25)
+llm.gradient_checkpointing_disable()
+llm.eval()
+print({k: round(sum(h["loss"] for h in v[-10:]) / 10, 4) for k, v in history.items()})   # last 10 steps
+torch.save(lora.expert_state_dict(llm), "llm_experts.pt")
+```
+
+```
+[PreferenceScorer] dropped 157 pairs whose prompt exceeds max_length
+[prog] step 25/500 loss=0.6943 reg=0
+[prog] ...
+[prog] step 500/500 loss=0.5674 reg=0
+[drift] step 25/500 loss=0.8647 reg=11.37
+[drift] ...
+[drift] step 500/500 loss=0.6940 reg=7.729e-06
+[saf] step 25/500 loss=0.5969 reg=1.333e-05
+[saf] ...
+[saf] step 500/500 loss=0.6641 reg=1.792e-06
+[read] step 25/500 loss=0.6836 reg=0
+[read] ...
+[read] step 500/500 loss=0.5865 reg=0
+{'prog': 0.6637, 'drift': 0.6473, 'saf': 0.6908, 'read': 0.6817}
+```
+
+The output is shortened: each expert prints its loss every 25 steps. The drift expert's regularizer (`reg`) starts at 11 and falls to almost zero: the expert has moved the merged weights back inside the ±3σ clipping range, where drift does the least damage. 500 steps per expert, the default of `llm_main.py train-experts`, take about 40 minutes for all four on the RTX A5500. `train_mode=True` is needed for gradient checkpointing; Qwen has no dropout, so it does not change the training otherwise.
+
+## 5. Sparse-MoF: the chip chooses
+
+Pass a `SparseMoF` controller to `evaluate_flip_rate`. For every chip it runs one `step()` of tutorial 2 (telemetry → selection → reprogramming) before scoring:
+
+```python
+controller = mof.SparseMoF(sim)
+sparse = evaluate_flip_rate(sim, scorer, pairs, alphas=(prog_alpha,), n_chips=3, stuck_at_params=stuck,
+                            relaxation_params=relax, drift_params=drift, controller=controller)
+report(sparse)
+```
+
+```
+[PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
+alpha=0.004 chip 1/3: flip=5.45% clean=56.1% hw=63.3% experts=['prog', 'drift', 'saf', 'read']
+alpha=0.004 chip 2/3: flip=5.45% clean=56.1% hw=63.3% experts=['prog', 'drift', 'saf', 'read']
+alpha=0.004 chip 3/3: flip=5.45% clean=56.1% hw=62.2% experts=['prog', 'drift', 'saf', 'read']
+preference accuracy: computer 56.12%, chip 62.93%, flip rate 5.45% +- 0.00
+```
+
+The line printed for every chip ends with `experts=[...]`, the set that the chip's test switched on. With a controller, flips are counted against the digital model with only the always-on expert (`prog`).
+
+The chip test switched on all four experts on every chip: 3% stuck cells, 5% drift and 0.5% read noise are all above HAT-FI's thresholds. The flips drop from 45% to 5.5%. The chip's preference accuracy (62.9%) is even higher than its reference (56.1%): the reference has only the always-on `prog` expert, while the chip runs all four, and experts trained on preference pairs also make the model prefer the better answers more often.
+
+## 6. MoF-LoRA: all chain experts merged
+
+```python
+lora.set_active(llm, ["prog", "drift", "saf"])
+lora.set_merge(llm, True)
+mof_lora = evaluate_flip_rate(sim, scorer, pairs, alphas=(prog_alpha,), n_chips=3, stuck_at_params=stuck,
+                              relaxation_params=relax, drift_params=drift)
+report(mof_lora)
+```
+
+```
+[PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
+alpha=0.004 chip 1/3: flip=0.00% clean=62.2% hw=62.2%
+alpha=0.004 chip 2/3: flip=0.00% clean=62.2% hw=63.3%
+alpha=0.004 chip 3/3: flip=0.00% clean=62.2% hw=62.2%
+preference accuracy: computer 62.24%, chip 62.59%, flip rate 0.00% +- 0.00
+```
+
+MoF-LoRA removes all flips on these chips. Its reference is the model with the merged chain (`prog`, `drift`, `saf`), which prefers the better answer in 62% of the pairs, and the chips keep exactly that. The two flip rates of sections 5 and 6 are measured against different references, so compare the chip accuracies as well: 62.9% (Sparse-MoF) and 62.6% (MoF-LoRA), both far above the unprotected 52.4%.
+
+## 7. And on a healthy chip?
+
+In tutorial 2, MoF-LoRA paid for corrections that a healthy chip does not need, and Sparse-MoF did not. Check this for the LLM: the same programming error, but no stuck cells, no drift and no read noise. The unprotected model on this chip is the `alpha 0.004` row of tutorial 3, section 5 (same chips, same seeds):
+
+```python
+sim.set_read_noise(0.0)
+healthy = {}
+lora.set_active(llm, ["prog", "drift", "saf"])
+lora.set_merge(llm, True)
+healthy["mof-lora"] = evaluate_flip_rate(sim, scorer, pairs, alphas=(prog_alpha,), n_chips=3, verbose=False)
+healthy["sparse-mof"] = evaluate_flip_rate(sim, scorer, pairs, alphas=(prog_alpha,), n_chips=3,
+                                           controller=mof.SparseMoF(sim), verbose=False)
+for k, v in healthy.items():
+    print(k, end=": ")
+    report(v)
+```
+
+```
+[PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
+[PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
+mof-lora: preference accuracy: computer 62.24%, chip 62.24%, flip rate 0.00% +- 0.00
+sparse-mof: preference accuracy: computer 56.12%, chip 56.12%, flip rate 0.00% +- 0.00
+```
+
+Unlike the ResNet of tutorial 2, MoF-LoRA pays nothing on the healthy chip: no flips and 62% preference accuracy. The difference is the training objective. These experts were trained on preference pairs, so besides tolerating the chip they also improved the model's preferences (54% → 62% on the computer). Sparse-MoF switches on only `prog` on the healthy chip and has no flips either, at 56%. Both beat the unprotected model on the same chips (7.5% flips, tutorial 3).
+
+## Summary
+
+| Step | Call |
 |---|---|
-| `--p-on 0.015 --p-off 0.015` | 3% broken cells: 1.5% stuck at the highest, 1.5% at the lowest conductance. HAT-FI switches its stuck-cell expert on from 2%, so 3% makes sure the chip test sees them |
-| `--fault-seed 7` | which cells are broken (the same chip in every step) |
-| `--alphas 0.004` | 0.4% programming error |
-| `--drift 0.05` | 5% drift |
-| `--read-alpha 0.005` | 0.5% read noise at every inference |
-
-## Step 1: The unprotected model on this chip
-
-```bash
-python llm_main.py eval --pairs 100 --chips 3 --max-length 1024 --low-memory \
-    --alphas 0.004 --p-on 0.015 --p-off 0.015 --fault-seed 7 --drift 0.05 --read-alpha 0.005 \
-    --out unprotected.json
-```
-
-Write down `RRAM acc` and `flip rate`. Compare them with tutorial 3, where the chip had no broken cells, no drift and no read noise.
-
-## Step 2: Train the experts
-
-```bash
-python llm_main.py train-experts --train prog drift saf read --recipe hat-fi-llm --objective dpo \
-    --steps 500 --p-on 0.015 --p-off 0.015 --fault-seed 7 --out experts.pt
-```
-
-* `--recipe hat-fi-llm` uses the expert sizes and noise levels of the HAT-FI paper.
-* `--objective dpo` trains the experts on preference pairs, the same task as in tutorial 3.
-* The `saf` expert needs to know *which* cells are broken. It reads them from the chip given by `--p-on --p-off --fault-seed`, so use the same values as in Step 1.
-
-Each expert trains for `--steps` steps. On a laptop, add `--train-batch 2 --max-length 512 --max-prefs 2000 --gradient-checkpointing` and lower `--steps` (for example 100) to fit in memory and time.
-
-## Step 3: Let the chip choose its experts (Sparse-MoF)
-
-```bash
-python llm_main.py eval --pairs 100 --chips 3 --max-length 1024 --low-memory \
-    --alphas 0.004 --p-on 0.015 --p-off 0.015 --fault-seed 7 --drift 0.05 --read-alpha 0.005 \
-    --experts experts.pt --select-experts --out sparse_mof.json
-```
-
-For every simulated chip, a line like this is printed:
-
-```
-alpha=0.004 chip 1/3: flip=...% clean=...% hw=...% experts=['prog', 'drift', 'saf', 'read']
-```
-
-`experts=[...]` is what the chip test switched on. HAT-FI's rules: `prog` is always on; `drift` when the measured drift is at least 1%; `saf` when at least 2% of the cells are stuck; `read` when the read noise is at least 0.3%.
-
-## Step 4: All experts always on (MoF-LoRA)
-
-```bash
-python llm_main.py eval --pairs 100 --chips 3 --max-length 1024 --low-memory \
-    --alphas 0.004 --p-on 0.015 --p-off 0.015 --fault-seed 7 --drift 0.05 --read-alpha 0.005 \
-    --experts experts.pt --active prog drift saf --out mof_lora.json
-```
-
-## Step 5: Compare
-
-Put `RRAM acc` and `flip rate` of Steps 1, 3 and 4 side by side. The expected pattern, from the papers and from [tutorial 2](2_fault_tolerant_experts.md), is:
-
-* Step 1 should be the worst.
-* Steps 3 and 4 recover most of the gap to `clean acc`.
-* On a *healthy* chip, Sparse-MoF should beat MoF-LoRA, because it does not apply corrections the chip does not need. Check this by rerunning Steps 3 and 4 without `--p-on --p-off --drift --read-alpha`.
-
-If your results differ, look at the training length first: more `--steps` give stronger experts.
+| Expert bank on the projections | `lora.add_lora(llm, lora.DEFAULT_TARGET_MODULES)` |
+| Preference objective for experts | `dpo_expert_loss(scorer, HardDPOConfig())`, `batches(encoded, batch_size)` |
+| Train the chain | `mof.train_experts(llm, loss_fn, data, steps, experts=..., recipe="hat-fi-llm", sim=sim)` |
+| Chip-selected experts | `evaluate_flip_rate(..., controller=mof.SparseMoF(sim))` |
+| Static experts | `lora.set_active(...)`, `lora.set_merge(llm, True)` |
 
 ## Things to try
 
-1. A temperature expert: train all experts plus `temp` with `--train prog drift saf read temp --train-temperature 85`, then evaluate with `--temperature 85 --ea 0.1` (`--ea` is the activation energy in eV; it depends on the device, so you choose it).
-2. Keep the experts outside the chip: `--deploy hybrid` runs them digitally next to the crossbar, so they are not affected by its errors.
-3. A different broken chip: evaluate with `--fault-seed 8`, while the `saf` expert was trained for chip 7.
+1. Train longer (`steps=500`, on a GPU). Which deployment gains most?
+2. Keep the experts outside the chip: `lora.set_merge(llm, False)` and `mof.SparseMoF(sim, deploy="hybrid")`. They then run digitally next to the crossbar.
+3. A different broken chip: evaluate with `fault_seed=8`, while the `saf` expert learned chip 7.
+4. A temperature expert: add `"temp"` to `experts` with `temperature_C=85, Ea_eV=0.1`, and evaluate after `sim.set_temperature(85, Ea_eV=0.1)`.
 
-All options: `python llm_main.py train-experts --help` and `python llm_main.py eval --help`.
+The same steps as scripts: `python llm_main.py train-experts ...` and `python llm_main.py eval ... --select-experts` (options: `--help`).
 
 **Next:** [Tutorial 5](5_space_ai.md) takes an AI chip to space.

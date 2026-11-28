@@ -14,8 +14,8 @@ Each tutorial teaches the Python API step by step, with the output of every step
 |---|---|---|---|
 | Run a network on a simulated chip and break some cells | [1. Your first chip simulation](docs/tutorials/1_first_simulation.md) | | any laptop, 15 min |
 | Protect a network with fault-tolerant experts | [2. Fault-tolerant experts](docs/tutorials/2_fault_tolerant_experts.md) | MoF-LoRA, HAT-FI | laptop, 15 min |
-| Check whether an LLM keeps its judgement on a chip (alignment) | [3. LLM alignment and HARD-DPO](docs/tutorials/3_llm_alignment.md) | HARD-DPO | 24 GB laptop or GPU, 45 min |
-| Measure an LLM's performance on a faulty chip and recover it | [4. LLM performance with experts](docs/tutorials/4_llm_performance.md) | HAT-FI | 24 GB laptop (about 2 hours) or GPU |
+| Check whether an LLM keeps its judgement on a chip (alignment) | [3. LLM alignment and HARD-DPO](docs/tutorials/3_llm_alignment.md) | HARD-DPO | NVIDIA GPU, 10 min (24 GB laptop: 1-2 hours) |
+| Measure an LLM's performance on a faulty chip and recover it | [4. LLM performance with experts](docs/tutorials/4_llm_performance.md) | HAT-FI | NVIDIA GPU, 50 min |
 | Fly an AI chip through a year in orbit | [5. AI in space](docs/tutorials/5_space_ai.md) | Space Data Centers | laptop, 10 min |
 
 ## Install

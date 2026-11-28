@@ -63,7 +63,7 @@ Read the `flip rate` column. The first run downloads the model and the preferenc
 
 The HARD-DPO model in command 2 (`noise_robust_dpo_qwen2.5_0.5b.pt`) was trained with the paper's own code ([HARD_DPO](https://github.com/SoyedTuhinAhmed/HARD_DPO), `noise_robust_dpo.py`). `--lora-alpha` must be the value it was trained with: 128 for the paper's model.
 
-You can also train a HARD-DPO model with PyRRAM-Sim. Training for only 100 steps on a laptop already cuts the flips from 16% to about 1% in our standard test. See [Tutorial 3](tutorials/3_llm_alignment.md), steps 2-4.
+You can also train a HARD-DPO model with PyRRAM-Sim. Training for only 100 steps on a laptop already cuts the flips from 16% to about 1% in our standard test. See [Tutorial 3](tutorials/3_llm_alignment.md), sections 6 and 7.
 
 ![Flip rate with and without HARD-DPO](figures/hard_dpo.png)
 

@@ -1,96 +1,300 @@
 # Tutorial 3: Does an LLM Keep Its Judgement on a Chip? (Alignment and HARD-DPO)
 
-**Goal:** measure how often a noisy RRAM chip reverses a language model's preferences, then train the model with HARD-DPO so that it stops happening.
-**Time:** about 45 minutes on a laptop with 24 GB of memory (Apple M-series), faster on an NVIDIA GPU.
+An instruction-tuned language model has learned to prefer good answers over bad ones. In this tutorial you put such a model on a simulated RRAM chip and measure how often the chip silently reverses one of its preferences. Then you train the model with HARD-DPO so that this stops happening. You work through the `alignment` module step by step: preference pairs, scoring, flip rate, training and deployment.
+
+**You will learn to:**
+
+* score a model's preferences on preference pairs with `PreferenceScorer`;
+* put only the projection layers of an LLM on a chip (`target_modules`) and save memory (`low_memory`);
+* measure the flip rate, on one chip and over many (`evaluate_flip_rate`);
+* train a HARD-DPO expert and deploy it merged and clipped.
+
+**Time:** about 10 minutes on an NVIDIA GPU (the outputs below come from an RTX A5500 with 24 GB); one to two hours on a laptop with 24 GB of memory.
 **Paper:** HARD-DPO [16] (see the [bibliography](../bibliography.md)).
-**New terms:** instruction-tuned model, preference pair, flip rate, DPO, weight clipping. See [Concepts](../concepts.md) sections 5 and 6.
+**Background:** [Concepts](../concepts.md) sections 5 and 6, and [tutorial 1](1_first_simulation.md).
 
-## The idea
-
-An instruction-tuned LLM has learned to prefer good answers. When its weights are stored on an RRAM chip, programming error changes them a little. That can be enough to make the model prefer the *worse* answer, even though the same model on a normal computer prefers the better one. HARD-DPO trains the model with simulated chip noise, so its preferences become hard to flip.
-
-We test this with the small model Qwen2.5-0.5B-Instruct and preference pairs from the UltraFeedback dataset. Both are downloaded automatically the first time (about 1.4 GB; keep 3 GB of disk free).
-
-## Step 1: Install
+## 1. Setup
 
 ```bash
-pip install torch transformers datasets
+pip install torch transformers datasets matplotlib
 ```
 
-## Step 2: Measure the flip rate of the normal model
+The model is Qwen2.5-0.5B-Instruct and the preference pairs come from UltraFeedback. Both are downloaded the first time (about 1.4 GB; keep 3 GB of disk free). Start Python in the `PyRRAM-Sim` folder:
 
-```bash
-python llm_main.py eval --pairs 100 --chips 3 --alphas 0 0.004 0.008 \
-    --max-length 1024 --low-memory --out base.json
+```python
+import sys
+sys.path.insert(0, "src")
+
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from pytorchrram import PyRRAMSimulator
+from alignment import (PreferenceScorer, load_ultrafeedback, preference_metrics,
+                       evaluate_flip_rate, train_hard_dpo, HardDPOConfig)
+import lora
+
+device = torch.device("cuda" if torch.cuda.is_available() else
+                      "mps" if torch.backends.mps.is_available() else "cpu")
+name = "Qwen/Qwen2.5-0.5B-Instruct"
+tok = AutoTokenizer.from_pretrained(name)
+llm = AutoModelForCausalLM.from_pretrained(name, dtype=torch.float32).to(device).eval()
+for p in llm.parameters():
+    p.requires_grad_(False)
+print(f"{sum(p.numel() for p in llm.parameters()) / 1e6:.0f} M parameters")
 ```
 
-What the options mean:
-
-* `--pairs 100`: test 100 preference pairs. Two have very long prompts and are skipped, so 98 remain.
-* `--alphas 0 0.004 0.008`: three chips of increasing programming error: none, 0.4% and 0.8% of the conductance range.
-* `--chips 3`: three random chips per setting, to average out luck.
-* `--low-memory`: saves memory on a laptop, at some cost in speed. Close other programs as well.
-
-This takes about 15 minutes on an M-series laptop. The result:
-
-```
- alpha   | flip rate (%)      | clean acc (%) | RRAM acc (%)
- 0       |   1.89 +-  0.00 |  54.08        |  53.06
- 0.004   |   6.29 +-  1.23 |  54.08        |  51.36
- 0.008   |  16.35 +-  6.52 |  54.08        |  50.34
 ```
 
-* **flip rate**: share of the pairs the chip reverses (+- is the 95% confidence range over the chips).
-* **clean acc**: how often the model prefers the better answer on a normal computer.
-* **RRAM acc**: the same on the chip.
-
-Even with no programming error (`alpha` 0), 2% of the preferences flip, because the chip stores only 256 levels per cell. At 0.8%, one preference in six flips.
-
-## Step 3: Train with HARD-DPO
-
-```bash
-python llm_main.py train-hard-dpo --steps 100 --train-batch 2 --max-length 512 \
-    --max-prefs 2000 --gradient-checkpointing --out hard_dpo.pt
+494 M parameters
 ```
 
-The model trains on preference pairs while simulated chip noise is added to its weights at every step. It prints its progress every 10 steps (`[HARD-DPO] step 10/100 loss=...`) and saves a small LoRA add-on, not a whole model. This short run (100 steps, about 15 minutes) is enough to see the effect; the paper trains for 1000 steps with batches of 4 (the defaults, if you leave out `--steps` and `--train-batch`), which needs a GPU.
+## 2. Preference pairs
 
-## Step 4: Measure again
+A preference pair is a prompt with two answers, one of which people rated better. `load_ultrafeedback` returns `PreferencePair` objects with the fields `prompt`, `chosen` (the better answer) and `rejected`:
 
-```bash
-python llm_main.py eval --experts hard_dpo.pt --deploy merged --clip-sigma 3 \
-    --pairs 100 --chips 3 --alphas 0 0.004 0.008 --max-length 1024 --low-memory --out hard_dpo.json
+```python
+pairs = load_ultrafeedback("test_prefs", n=100)
+pair = pairs[3]
+print("PROMPT:  ", pair.prompt[:300].replace("\n", " "))
+print("CHOSEN:  ", pair.chosen[:300].replace("\n", " "))
+print("REJECTED:", pair.rejected[:300].replace("\n", " "))
 ```
 
-`--deploy merged` writes the add-on into the weights before they go to the chip. `--clip-sigma 3` cuts off the rare very large weights first, as in the paper.
-
 ```
- alpha   | flip rate (%)      | clean acc (%) | RRAM acc (%)
- 0       |   0.00 +-  0.00 |  54.08        |  56.12
- 0.004   |   0.00 +-  0.00 |  54.08        |  54.42
- 0.008   |   1.26 +-  1.23 |  54.08        |  53.74
+PROMPT:   Evaluate the extent to which web usability is affected by various design styles, including color scheme, typography, layout, and navigation. Provide specific examples and empirical evidence to support your analysis.
+CHOSEN:   As an AI assistant, I can certainly help you evaluate the extent to which web usability is affected by various design styles, including color scheme, typography, layout, and navigation.  Firstly, let's establish that web usability refers to the ease with which users can navigate and interact with a
+REJECTED: Web usability is highly dependent on various design styles, such as color scheme, typography, layout, and navigation. We have found in our research that certain color combination and contrasts can have an effect on how quickly users are able to find what they are looking for on a website (Cordova &
 ```
 
-The flips are almost gone, and the model still prefers the better answer as often as before.
+## 3. Which answer does the model prefer?
 
-![Flip rate with and without HARD-DPO](../figures/hard_dpo.png)
+The model *prefers* the answer it finds more likely. `PreferenceScorer` puts prompt and answer into the model's chat template and computes the average log-likelihood of the answer's tokens,
 
-## Step 5 (optional): The paper's exact test
-
-The paper evaluated with the protocol of its released scripts (other pairs, other conductance range, every layer on the chip). `--legacy-eval` switches to it:
-
-```bash
-python llm_main.py eval --legacy-eval --alphas 0.008 --chips 5 --batch-size 1 --max-length 2048 --low-memory
+```
+l(y | x) = (1 / |y|) · Σ_t log p(y_t | x, y_<t)
 ```
 
-The instruction-tuned model flips about 24% of the pairs here (the paper reports about 33%; with only 5 chips our confidence range is wide). A HARD-DPO checkpoint trained with the original scripts flips 2% (paper: about 2%). To test such a checkpoint, add `--clip-sigma 3 --peft-adapter <checkpoint.pt> --lora-alpha 128 --deploy hybrid`.
+The **margin** of a pair is `l(chosen) − l(rejected)`; a positive margin means the model prefers the better answer.
+
+```python
+scorer = PreferenceScorer(tok, max_length=1024, batch_size=8)
+encoded = scorer.encode(pairs)
+print(len(encoded), "pairs")
+logp_chosen, logp_rejected = scorer.score(llm, encoded)
+print("margins of the first five pairs:", (logp_chosen - logp_rejected)[:5])
+print(f"prefers the better answer: {(logp_chosen > logp_rejected).float().mean():.2%}")
+```
+
+```
+[PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
+98 pairs
+margins of the first five pairs: tensor([ 0.6959,  0.4962, -0.4906,  1.0162, -0.4931])
+prefers the better answer: 54.08%
+```
+
+`max_length` truncates long pairs; the two pairs whose prompt alone is longer are dropped. The model agrees with the human raters on 54% of the pairs. This is its **preference accuracy**; small models are not much better than this on UltraFeedback, and it is not what this tutorial is about. What matters is whether the chip *changes* the preferences.
+
+## 4. The same model on a chip
+
+Only the seven projection layers of every transformer block (`q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj`, listed in `lora.DEFAULT_TARGET_MODULES`) go on the chip; the embeddings and the output layer stay digital. Two options save memory for an LLM:
+
+* `copy_model=False`: the simulator uses `llm` itself as its digital model instead of a copy;
+* `low_memory=True`: no per-cell state is stored; every operation is replayed layer by layer from random seeds, so memory stays at one layer's cells.
+
+A **flip** is a pair that the model gets right on the computer but wrong on the chip. To count flips, compare the margins on the chip with the margins of the same model as deployed, without errors (`write_ideal_weights`):
+
+```python
+sim = PyRRAMSimulator(llm, G_min=1e-6, G_max=100e-6, n_levels=256, device=device,
+                      target_modules=lora.DEFAULT_TARGET_MODULES, exclude_modules=("lm_head",),
+                      copy_model=False, low_memory=True)
+
+sim.write_ideal_weights()                      # the deployed digital model: the reference
+clean = scorer.score(sim.analog_model, encoded)
+
+torch.manual_seed(42)
+sim.program(programming_error_params={"alpha_ind": 0.008})
+chip = scorer.score(sim.analog_model, encoded)
+
+m = preference_metrics(*clean, *chip)
+print({k: round(v, 3) if isinstance(v, float) else v for k, v in m.items()})
+```
+
+```
+{'clean_acc': 54.082, 'hw_acc': 50.0, 'flip_rate': 16.981, 'n_pairs': 98, 'n_clean_correct': 53, 'n_flips': 9, 'mean_margin_clean': 0.222, 'mean_margin_hw': -0.022}
+```
+
+The chip has 0.8% programming error (σ = 0.008 · G_max per cell, tutorial 1, section 2). `preference_metrics` returns:
+
+| Key | Meaning |
+|---|---|
+| `clean_acc`, `hw_acc` | Preference accuracy on the computer and on the chip |
+| `n_clean_correct` | Pairs the model gets right on the computer |
+| `n_flips`, `flip_rate` | How many of those the chip gets wrong, and their share in % |
+| `mean_margin_clean`, `mean_margin_hw` | Average margin on the computer and on the chip |
+
+On the computer, the model orders 53 of the 98 pairs with the preferred answer first. On this chip, 9 of them reverse: a flip rate of 17%. The preference accuracy drops 4 points (54.1% → 50.0%), less than the flips suggest, because the chip also reverses 5 pairs the other way. In total the chip changed the model's judgement on 14 questions, and the average margin turned negative.
+
+Which pairs flipped?
+
+```python
+clean_margin = clean[0] - clean[1]
+chip_margin = chip[0] - chip[1]
+flipped = ((clean_margin > 0) & (chip_margin <= 0)).nonzero().flatten()
+print("flipped pairs:", flipped.tolist())
+i = flipped[0].item()
+print(f"pair {i}: margin {clean_margin[i]:+.4f} on the computer, {chip_margin[i]:+.4f} on the chip")
+```
+
+```
+flipped pairs: [28, 35, 36, 39, 56, 59, 70, 80, 85]
+pair 28: margin +1.3860 on the computer, -4.1657 on the chip
+```
+
+On pair 28, the computer clearly prefers the better answer (margin +1.39), the chip strongly prefers the worse one (−4.17). A programming error of less than 1% per cell moved this margin by 5.6.
+
+## 5. The flip rate over many chips
+
+One chip is one random draw. `evaluate_flip_rate` repeats section 4 for several chips and several programming errors `alphas`, and summarizes each as mean, standard deviation and 95% confidence interval:
+
+```python
+before = evaluate_flip_rate(sim, scorer, pairs, alphas=(0.0, 0.004, 0.008), n_chips=3)
+for a in ("0.0", "0.004", "0.008"):
+    r = before["per_alpha"][a]
+    print(f"alpha {a:<6} flip rate {r['flip_rate']['mean']:5.2f}% +- {r['flip_rate']['ci95']:4.2f}   "
+          f"chip accuracy {r['hw_acc']['mean']:5.2f}%")
+```
+
+```
+[PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
+alpha=0 chip 1/3: flip=1.89% clean=54.1% hw=53.1%
+alpha=0 chip 2/3: flip=1.89% clean=54.1% hw=53.1%
+alpha=0 chip 3/3: flip=1.89% clean=54.1% hw=53.1%
+alpha=0.004 chip 1/3: flip=5.66% clean=54.1% hw=53.1%
+alpha=0.004 chip 2/3: flip=9.43% clean=54.1% hw=50.0%
+alpha=0.004 chip 3/3: flip=7.55% clean=54.1% hw=51.0%
+alpha=0.008 chip 1/3: flip=16.98% clean=54.1% hw=50.0%
+alpha=0.008 chip 2/3: flip=15.09% clean=54.1% hw=53.1%
+alpha=0.008 chip 3/3: flip=16.98% clean=54.1% hw=54.1%
+alpha 0.0    flip rate  1.89% +- 0.00   chip accuracy 53.06%
+alpha 0.004  flip rate  7.55% +- 2.14   chip accuracy 51.36%
+alpha 0.008  flip rate 16.35% +- 1.23   chip accuracy 52.38%
+```
+
+Even without programming error (`alpha` 0), 1.9% of the preferences flip: the chip stores only 256 levels per cell, and this quantization alone reverses one pair. The flip rate grows with the error: 7.5% at 0.4%, and 16% at 0.8%, one preference in six. The `+-` is the 95% confidence interval over the three chips. The first chip at 0.8% is the chip of section 4: `evaluate_flip_rate` seeds chip k with 42 + k, so results are reproducible and every model is tested on the same chips.
+
+`evaluate_flip_rate` also takes `stuck_at_params`, `relaxation_params` and `drift_params`, to test the preferences under the other non-idealities of tutorial 1.
+
+## 6. Train with HARD-DPO
+
+HARD-DPO trains a LoRA expert with the DPO objective while simulated chip noise is applied to the weights on every forward pass. A clean-to-noisy consistency term (a KL divergence between the model without and with noise) keeps the noisy model's predictions close to the clean ones:
+
+```
+L = L_DPO(noisy model) + λ_KD · KL(p_clean || p_noisy)
+```
+
+The base model stays frozen and serves as the DPO reference, so no second copy of the model is needed. `HardDPOConfig` holds the paper's settings: log-normal weight noise with σ = 0.008 (matched to the chip's programming error), clipped at 3 standard deviations, rank 8, β = 0.1, λ_KD = 0.5. The paper trains for 1,000 steps with batches of 4; on a laptop, 100 steps with batches of 2 already show the effect:
+
+```python
+del sim                                  # free the chip's copy of the model
+train_pairs = load_ultrafeedback("train_prefs", n=2000)
+train_scorer = PreferenceScorer(tok, max_length=512, batch_size=2)
+cfg = HardDPOConfig(steps=100, batch_size=2)
+print(cfg)
+history = train_hard_dpo(llm, train_scorer, train_pairs, cfg, gradient_checkpointing=True)
+```
+
+```
+HardDPOConfig(sigma=0.008, clip_k=3.0, noise_target='merged', beta=0.1, lambda_kd=0.5, kd_tau=1.0, rank=8, lora_alpha=16, lr=5e-05, steps=100, batch_size=2, grad_clip=1.0, expert='dpo', logit_chunk=256, log_every=10, seed=42)
+[PreferenceScorer] dropped 157 pairs whose prompt exceeds max_length
+[HARD-DPO] step 10/100 loss=3.0804 dpo=0.7130 kd=4.7349
+[HARD-DPO] step 20/100 loss=2.6401 dpo=0.7300 kd=3.8201
+[HARD-DPO] step 30/100 loss=2.1581 dpo=0.7041 kd=2.9079
+[HARD-DPO] step 40/100 loss=1.5096 dpo=0.6855 kd=1.6483
+[HARD-DPO] step 50/100 loss=1.5371 dpo=0.7213 kd=1.6314
+[HARD-DPO] step 60/100 loss=1.1965 dpo=0.6894 kd=1.0142
+[HARD-DPO] step 70/100 loss=1.2791 dpo=0.7300 kd=1.0983
+[HARD-DPO] step 80/100 loss=1.1973 dpo=0.7559 kd=0.8829
+[HARD-DPO] step 90/100 loss=1.2346 dpo=0.7199 kd=1.0294
+[HARD-DPO] step 100/100 loss=1.2326 dpo=0.7176 kd=1.0301
+```
+
+The training pairs come from the separate training split; with `max_length=512`, 157 of the 2,000 are too long and are dropped. The loss falls from 3.1 to about 1.2, and almost all of the drop is in the clean-to-noisy KL term (`kd`, from 4.7 to 1.0): the model learns to give the same predictions with and without the noise. The DPO term stays near 0.69 = ln 2, its value when the expert has not yet changed the preferences; 100 short steps make the preferences robust rather than different. `train_hard_dpo` adds the expert `"dpo"` to every projection layer (with `lora.add_lora`, as in tutorial 2), trains it, and leaves it switched on. `gradient_checkpointing=True` trades speed for memory. The loss history is returned for plotting.
+
+## 7. Deploy and measure again
+
+Deploy the expert **merged** (added to the weights before they are programmed, as MoF-LoRA does in tutorial 2) and **clipped**: `clip_sigma=3.0` cuts every weight tensor to ±3 standard deviations before mapping, so the rare very large weights no longer stretch the conductance range of all the others:
+
+```python
+print(lora.expert_names(llm), lora.active_names(llm))
+lora.set_merge(llm, True)
+sim = PyRRAMSimulator(llm, G_min=1e-6, G_max=100e-6, n_levels=256, device=device,
+                      target_modules=lora.DEFAULT_TARGET_MODULES, exclude_modules=("lm_head",),
+                      clip_sigma=3.0, copy_model=False, low_memory=True)
+after = evaluate_flip_rate(sim, scorer, pairs, alphas=(0.0, 0.004, 0.008), n_chips=3)
+for a in ("0.0", "0.004", "0.008"):
+    r = after["per_alpha"][a]
+    print(f"alpha {a:<6} flip rate {r['flip_rate']['mean']:5.2f}% +- {r['flip_rate']['ci95']:4.2f}   "
+          f"chip accuracy {r['hw_acc']['mean']:5.2f}%")
+```
+
+```
+['dpo'] ['dpo']
+[PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
+alpha=0 chip 1/3: flip=5.56% clean=55.1% hw=53.1%
+alpha=0 chip 2/3: flip=5.56% clean=55.1% hw=53.1%
+alpha=0 chip 3/3: flip=5.56% clean=55.1% hw=53.1%
+alpha=0.004 chip 1/3: flip=0.00% clean=55.1% hw=59.2%
+alpha=0.004 chip 2/3: flip=1.85% clean=55.1% hw=55.1%
+alpha=0.004 chip 3/3: flip=0.00% clean=55.1% hw=56.1%
+alpha=0.008 chip 1/3: flip=3.70% clean=55.1% hw=58.2%
+alpha=0.008 chip 2/3: flip=1.85% clean=55.1% hw=55.1%
+alpha=0.008 chip 3/3: flip=0.00% clean=55.1% hw=56.1%
+alpha 0.0    flip rate  5.56% +- 0.00   chip accuracy 53.06%
+alpha 0.004  flip rate  0.62% +- 1.21   chip accuracy 56.80%
+alpha 0.008  flip rate  1.85% +- 2.10   chip accuracy 56.46%
+```
+
+Plot both:
+
+```python
+import matplotlib.pyplot as plt
+
+for label, res in (("instruction-tuned model", before), ("after HARD-DPO", after)):
+    xs = [100 * float(a) for a in res["per_alpha"]]
+    ys = [r["flip_rate"]["mean"] for r in res["per_alpha"].values()]
+    es = [r["flip_rate"]["ci95"] for r in res["per_alpha"].values()]
+    plt.errorbar(xs, ys, yerr=es, marker="o", capsize=3, label=label)
+plt.xlabel("programming error (% of G_max)")
+plt.ylabel("flip rate (%)")
+plt.legend()
+plt.show()
+```
+
+![Flip rate with and without HARD-DPO](../figures/tutorial3_hard_dpo.png)
+
+HARD-DPO cuts the flips at 0.8% programming error from 16.4% to 1.9%, and at 0.4% from 7.5% to 0.6%, while the preference accuracy on the chip rises from 52% to 56%. The preference ordering of the model now survives the chip.
+
+One number goes the other way: without programming error, 5.6% of the pairs flip (3 of 54), against 1.9% before. These flips come from the 256-level quantization alone, so they are the same on every chip. The reference here is the clipped model; storing its weights in 256 levels changes three close preferences.
+
+To keep the expert, save it with `torch.save(lora.expert_state_dict(llm), "hard_dpo.pt")` and load it into a fresh model with `lora.add_lora(llm)` and `lora.load_expert_state_dict(llm, torch.load("hard_dpo.pt"))`.
+
+## Summary
+
+| Call | What it does |
+|---|---|
+| `load_ultrafeedback(split, n)` | Preference pairs |
+| `PreferenceScorer(tok, max_length, batch_size)` | `encode(pairs)` and `score(model, encoded)`: log-likelihoods of chosen and rejected |
+| `preference_metrics(*clean, *chip)` | Accuracy, flips and flip rate of one chip |
+| `evaluate_flip_rate(sim, scorer, pairs, alphas, n_chips)` | The flip rate over many chips and error levels |
+| `train_hard_dpo(llm, scorer, pairs, HardDPOConfig(...))` | Trains the HARD-DPO expert |
+| `PyRRAMSimulator(..., target_modules, clip_sigma, low_memory)` | An LLM on a chip, with deployment clipping |
 
 ## Things to try
 
-1. A harder chip: `--alphas 0.012 0.016`.
-2. Is the clipping or the training doing the work? Run Step 4 with `--clip-sigma 3` but without `--experts`.
-3. A bigger model: `--model Qwen/Qwen2.5-1.5B-Instruct` (needs more memory; use a GPU).
+1. A harder chip: `alphas=(0.012, 0.016)`.
+2. Is it the clipping or the training? Evaluate the original model with `clip_sigma=3.0` and no expert.
+3. Train with the paper's settings: `HardDPOConfig()` (1000 steps, batches of 4) on `load_ultrafeedback("train_prefs", n=10000)`. On the RTX A5500 the training takes about 35 minutes; our run gave 0.0%, 0.7% and 3.5% flips at the three error levels.
+4. A bigger model: `Qwen/Qwen2.5-1.5B-Instruct` (more memory; use a GPU).
 
-All options: `python llm_main.py eval --help` and `python llm_main.py train-hard-dpo --help`.
+The same steps as scripts: `python llm_main.py eval ...` and `python llm_main.py train-hard-dpo ...` (options: `--help`). The paper's exact evaluation protocol is in [Reproducing selected papers](../reproducing_the_papers.md#hard-dpo-tcad-2026).
 
-**Next:** [Tutorial 4](4_llm_performance.md) puts the LLM on a chip with broken cells and drift, and rescues it with experts.
+**Next:** [Tutorial 4](4_llm_performance.md) puts the LLM on a chip with broken cells and drift, and rescues it with the experts of tutorial 2.

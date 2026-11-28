@@ -122,6 +122,10 @@ class PyRRAMSimulator:
         self.block_size = block_size
         self.analog_bias = analog_bias
         self.fi_layers = fi_layers
+        device = torch.device(device)
+        if device.type == "cuda" and device.index is None:
+            # "cuda" -> "cuda:<current>", so generators and tensors report the same device
+            device = torch.device("cuda", torch.cuda.current_device())
         self.device = device
         self.target_modules = None if target_modules is None else tuple(target_modules)
         self.exclude_modules = tuple(exclude_modules)
