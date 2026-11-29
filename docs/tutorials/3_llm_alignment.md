@@ -100,14 +100,14 @@ Only the seven projection layers of every transformer block (`q_proj`, `k_proj`,
 * `copy_model=False`: the simulator uses `llm` itself as its digital model instead of a copy;
 * `low_memory=True`: no per-cell state is stored; every operation is replayed layer by layer from random seeds, so memory stays at one layer's cells.
 
-A **flip** is a pair that the model gets right on the computer but wrong on the chip. To count flips, compare the margins on the chip with the margins of the same model as deployed, without errors (`write_ideal_weights`):
+A **flip** is a preference tuple (x, y+, y−) whose ordering the chip reverses: the deployed model ranks the preferred response first (m > 0), but on the chip it does not (m_hw ≤ 0) [HARD-DPO, Eq. 16]. The reference is the same chip without any non-ideality: after `sim.reset_analog_model()`, the chip holds the deployed weights quantized to its 256 levels, with no programming error. A flip then counts only what the programming error changes. Program a chip with 0.8% programming error and compare:
 
 ```python
 sim = PyRRAMSimulator(llm, G_min=1e-6, G_max=100e-6, n_levels=256, device=device,
                       target_modules=lora.DEFAULT_TARGET_MODULES, exclude_modules=("lm_head",),
                       copy_model=False, low_memory=True)
 
-sim.write_ideal_weights()                      # the deployed digital model: the reference
+sim.reset_analog_model()                       # the same chip without non-idealities: the reference
 clean = scorer.score(sim.analog_model, encoded)
 
 torch.manual_seed(42)
@@ -119,7 +119,7 @@ print({k: round(v, 3) if isinstance(v, float) else v for k, v in m.items()})
 ```
 
 ```
-{'clean_acc': 54.082, 'hw_acc': 50.0, 'flip_rate': 16.981, 'n_pairs': 98, 'n_clean_correct': 53, 'n_flips': 9, 'mean_margin_clean': 0.222, 'mean_margin_hw': -0.022}
+{'clean_acc': 53.061, 'hw_acc': 50.0, 'flip_rate': 15.385, 'n_pairs': 98, 'n_clean_correct': 52, 'n_flips': 8, 'mean_margin_clean': 0.217, 'mean_margin_hw': -0.022}
 ```
 
 The chip has 0.8% programming error (σ = 0.008 · G_max per cell, tutorial 1, section 2). `preference_metrics` returns:
@@ -131,7 +131,7 @@ The chip has 0.8% programming error (σ = 0.008 · G_max per cell, tutorial 1, s
 | `n_flips`, `flip_rate` | How many of those the chip gets wrong, and their share in % |
 | `mean_margin_clean`, `mean_margin_hw` | Average margin on the computer and on the chip |
 
-On the computer, the model orders 53 of the 98 pairs with the preferred answer first. On this chip, 9 of them reverse: a flip rate of 17%. The preference accuracy drops 4 points (54.1% → 50.0%), less than the flips suggest, because the chip also reverses 5 pairs the other way. In total the chip changed the model's judgement on 14 questions, and the average margin turned negative.
+Without programming error, the model orders 52 of the 98 pairs with the preferred answer first. With 0.8% programming error, 8 of them reverse: a flip rate of 15%. The preference accuracy drops only 3 points (53.1% → 50.0%), because the chip also reverses 5 pairs the other way. In total the programming error changed the model's judgement on 13 questions, and the average margin turned negative.
 
 Which pairs flipped?
 
@@ -145,11 +145,11 @@ print(f"pair {i}: margin {clean_margin[i]:+.4f} on the computer, {chip_margin[i]
 ```
 
 ```
-flipped pairs: [28, 35, 36, 39, 56, 59, 70, 80, 85]
-pair 28: margin +1.3860 on the computer, -4.1657 on the chip
+flipped pairs: [28, 35, 36, 39, 56, 70, 80, 85]
+pair 28: margin +1.3192 on the computer, -4.1657 on the chip
 ```
 
-On pair 28, the computer clearly prefers the better answer (margin +1.39), the chip strongly prefers the worse one (−4.17). A programming error of less than 1% per cell moved this margin by 5.6.
+On pair 28, the model clearly prefers the better answer without programming error (margin +1.32), and strongly prefers the worse one with it (−4.17). A programming error of less than 1% per cell moved this margin by 5.5.
 
 ## 5. The flip rate over many chips
 
@@ -165,23 +165,23 @@ for a in ("0.0", "0.004", "0.008"):
 
 ```
 [PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
-alpha=0 chip 1/3: flip=1.89% clean=54.1% hw=53.1%
-alpha=0 chip 2/3: flip=1.89% clean=54.1% hw=53.1%
-alpha=0 chip 3/3: flip=1.89% clean=54.1% hw=53.1%
-alpha=0.004 chip 1/3: flip=5.66% clean=54.1% hw=53.1%
-alpha=0.004 chip 2/3: flip=9.43% clean=54.1% hw=50.0%
-alpha=0.004 chip 3/3: flip=7.55% clean=54.1% hw=51.0%
-alpha=0.008 chip 1/3: flip=16.98% clean=54.1% hw=50.0%
-alpha=0.008 chip 2/3: flip=15.09% clean=54.1% hw=53.1%
-alpha=0.008 chip 3/3: flip=16.98% clean=54.1% hw=54.1%
-alpha 0.0    flip rate  1.89% +- 0.00   chip accuracy 53.06%
-alpha 0.004  flip rate  7.55% +- 2.14   chip accuracy 51.36%
-alpha 0.008  flip rate 16.35% +- 1.23   chip accuracy 52.38%
+alpha=0 chip 1/3: flip=0.00% clean=53.1% hw=53.1%
+alpha=0 chip 2/3: flip=0.00% clean=53.1% hw=53.1%
+alpha=0 chip 3/3: flip=0.00% clean=53.1% hw=53.1%
+alpha=0.004 chip 1/3: flip=3.85% clean=53.1% hw=53.1%
+alpha=0.004 chip 2/3: flip=7.69% clean=53.1% hw=50.0%
+alpha=0.004 chip 3/3: flip=5.77% clean=53.1% hw=51.0%
+alpha=0.008 chip 1/3: flip=15.38% clean=53.1% hw=50.0%
+alpha=0.008 chip 2/3: flip=13.46% clean=53.1% hw=53.1%
+alpha=0.008 chip 3/3: flip=15.38% clean=53.1% hw=54.1%
+alpha 0.0    flip rate  0.00% +- 0.00   chip accuracy 53.06%
+alpha 0.004  flip rate  5.77% +- 2.18   chip accuracy 51.36%
+alpha 0.008  flip rate 14.74% +- 1.26   chip accuracy 52.38%
 ```
 
-Even without programming error (`alpha` 0), 1.9% of the preferences flip: the chip stores only 256 levels per cell, and this quantization alone reverses one pair. The flip rate grows with the error: 7.5% at 0.4%, and 16% at 0.8%, one preference in six. The `+-` is the 95% confidence interval over the three chips. The first chip at 0.8% is the chip of section 4: `evaluate_flip_rate` seeds chip k with 42 + k, so results are reproducible and every model is tested on the same chips.
+Without programming error (`alpha` 0) nothing flips: the chip is then its own reference. The flip rate grows with the error: 5.8% at 0.4%, and 15% at 0.8%, about one preference in seven. The `+-` is the 95% confidence interval over the three chips. The first chip at 0.8% is the chip of section 4 (15.38%): `evaluate_flip_rate` seeds chip k with 42 + k, so results are reproducible and every model is tested on the same chips.
 
-`evaluate_flip_rate` also takes `stuck_at_params`, `relaxation_params` and `drift_params`, to test the preferences under the other non-idealities of tutorial 1.
+`evaluate_flip_rate` also takes `stuck_at_params`, `relaxation_params` and `drift_params`, to test the preferences under the other non-idealities of tutorial 1. Its `reference` argument chooses what the flips are counted against: `"chip"` (the default, as in section 4) or `"ideal"`, the unquantized model, so that flips also include the rounding of the weights to 256 levels.
 
 ## 6. Train with HARD-DPO
 
@@ -210,11 +210,11 @@ HardDPOConfig(sigma=0.008, clip_k=3.0, noise_target='merged', beta=0.1, lambda_k
 [HARD-DPO] step 30/100 loss=2.1581 dpo=0.7041 kd=2.9079
 [HARD-DPO] step 40/100 loss=1.5096 dpo=0.6855 kd=1.6483
 [HARD-DPO] step 50/100 loss=1.5371 dpo=0.7213 kd=1.6314
-[HARD-DPO] step 60/100 loss=1.1965 dpo=0.6894 kd=1.0142
-[HARD-DPO] step 70/100 loss=1.2791 dpo=0.7300 kd=1.0983
+[HARD-DPO] step 60/100 loss=1.1966 dpo=0.6894 kd=1.0143
+[HARD-DPO] step 70/100 loss=1.2791 dpo=0.7300 kd=1.0982
 [HARD-DPO] step 80/100 loss=1.1973 dpo=0.7559 kd=0.8829
-[HARD-DPO] step 90/100 loss=1.2346 dpo=0.7199 kd=1.0294
-[HARD-DPO] step 100/100 loss=1.2326 dpo=0.7176 kd=1.0301
+[HARD-DPO] step 90/100 loss=1.2346 dpo=0.7199 kd=1.0293
+[HARD-DPO] step 100/100 loss=1.2325 dpo=0.7176 kd=1.0299
 ```
 
 The training pairs come from the separate training split; with `max_length=512`, 157 of the 2,000 are too long and are dropped. The loss falls from 3.1 to about 1.2, and almost all of the drop is in the clean-to-noisy KL term (`kd`, from 4.7 to 1.0): the model learns to give the same predictions with and without the noise. The DPO term stays near 0.69 = ln 2, its value when the expert has not yet changed the preferences; 100 short steps make the preferences robust rather than different. `train_hard_dpo` adds the expert `"dpo"` to every projection layer (with `lora.add_lora`, as in tutorial 2), trains it, and leaves it switched on. `gradient_checkpointing=True` trades speed for memory. The loss history is returned for plotting.
@@ -239,18 +239,18 @@ for a in ("0.0", "0.004", "0.008"):
 ```
 ['dpo'] ['dpo']
 [PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
-alpha=0 chip 1/3: flip=5.56% clean=55.1% hw=53.1%
-alpha=0 chip 2/3: flip=5.56% clean=55.1% hw=53.1%
-alpha=0 chip 3/3: flip=5.56% clean=55.1% hw=53.1%
-alpha=0.004 chip 1/3: flip=0.00% clean=55.1% hw=59.2%
-alpha=0.004 chip 2/3: flip=1.85% clean=55.1% hw=55.1%
-alpha=0.004 chip 3/3: flip=0.00% clean=55.1% hw=56.1%
-alpha=0.008 chip 1/3: flip=3.70% clean=55.1% hw=58.2%
-alpha=0.008 chip 2/3: flip=1.85% clean=55.1% hw=55.1%
-alpha=0.008 chip 3/3: flip=0.00% clean=55.1% hw=56.1%
-alpha 0.0    flip rate  5.56% +- 0.00   chip accuracy 53.06%
-alpha 0.004  flip rate  0.62% +- 1.21   chip accuracy 56.80%
-alpha 0.008  flip rate  1.85% +- 2.10   chip accuracy 56.46%
+alpha=0 chip 1/3: flip=0.00% clean=53.1% hw=53.1%
+alpha=0 chip 2/3: flip=0.00% clean=53.1% hw=53.1%
+alpha=0 chip 3/3: flip=0.00% clean=53.1% hw=53.1%
+alpha=0.004 chip 1/3: flip=1.92% clean=53.1% hw=59.2%
+alpha=0.004 chip 2/3: flip=1.92% clean=53.1% hw=55.1%
+alpha=0.004 chip 3/3: flip=1.92% clean=53.1% hw=56.1%
+alpha=0.008 chip 1/3: flip=5.77% clean=53.1% hw=58.2%
+alpha=0.008 chip 2/3: flip=1.92% clean=53.1% hw=55.1%
+alpha=0.008 chip 3/3: flip=1.92% clean=53.1% hw=56.1%
+alpha 0.0    flip rate  0.00% +- 0.00   chip accuracy 53.06%
+alpha 0.004  flip rate  1.92% +- 0.00   chip accuracy 56.80%
+alpha 0.008  flip rate  3.21% +- 2.51   chip accuracy 56.46%
 ```
 
 Plot both:
@@ -271,9 +271,7 @@ plt.show()
 
 ![Flip rate with and without HARD-DPO](../figures/tutorial3_hard_dpo.png)
 
-HARD-DPO cuts the flips at 0.8% programming error from 16.4% to 1.9%, and at 0.4% from 7.5% to 0.6%, while the preference accuracy on the chip rises from 52% to 56%. The preference ordering of the model now survives the chip.
-
-One number goes the other way: without programming error, 5.6% of the pairs flip (3 of 54), against 1.9% before. These flips come from the 256-level quantization alone, so they are the same on every chip. The reference here is the clipped model; storing its weights in 256 levels changes three close preferences.
+HARD-DPO cuts the flips at 0.8% programming error from 14.7% to 3.2%, and at 0.4% from 5.8% to 1.9%, while the preference accuracy on the chip rises from 52% to 56%. Without programming error, neither model has any flips. The preference ordering of the model now survives the chip.
 
 To keep the expert, save it with `torch.save(lora.expert_state_dict(llm), "hard_dpo.pt")` and load it into a fresh model with `lora.add_lora(llm)` and `lora.load_expert_state_dict(llm, torch.load("hard_dpo.pt"))`.
 
@@ -292,7 +290,7 @@ To keep the expert, save it with `torch.save(lora.expert_state_dict(llm), "hard_
 
 1. A harder chip: `alphas=(0.012, 0.016)`.
 2. Is it the clipping or the training? Evaluate the original model with `clip_sigma=3.0` and no expert.
-3. Train with the paper's settings: `HardDPOConfig()` (1000 steps, batches of 4) on `load_ultrafeedback("train_prefs", n=10000)`. On the RTX A5500 the training takes about 35 minutes; our run gave 0.0%, 0.7% and 3.5% flips at the three error levels.
+3. Train with the paper's settings: `HardDPOConfig()` (1000 steps, batches of 4) on `load_ultrafeedback("train_prefs", n=10000)`, about 35 minutes of training on the RTX A5500. Your paper's trained checkpoint gives 0.0% flips at all three error levels in this test.
 4. A bigger model: `Qwen/Qwen2.5-1.5B-Instruct` (more memory; use a GPU).
 
 The same steps as scripts: `python llm_main.py eval ...` and `python llm_main.py train-hard-dpo ...` (options: `--help`). The paper's exact evaluation protocol is in [Reproducing selected papers](../reproducing_the_papers.md#hard-dpo-tcad-2026).

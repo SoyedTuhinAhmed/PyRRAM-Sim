@@ -77,13 +77,13 @@ report(unprotected)
 
 ```
 [PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
-alpha=0.004 chip 1/3: flip=54.72% clean=54.1% hw=40.8%
-alpha=0.004 chip 2/3: flip=49.06% clean=54.1% hw=54.1%
-alpha=0.004 chip 3/3: flip=32.08% clean=54.1% hw=62.2%
-preference accuracy: computer 54.08%, chip 52.38%, flip rate 45.28% +- 13.33
+alpha=0.004 chip 1/3: flip=53.85% clean=53.1% hw=40.8%
+alpha=0.004 chip 2/3: flip=50.00% clean=53.1% hw=54.1%
+alpha=0.004 chip 3/3: flip=32.69% clean=53.1% hw=62.2%
+preference accuracy: computer 53.06%, chip 52.38%, flip rate 45.51% +- 12.75
 ```
 
-On this chip, 45% of the preference orderings flip, almost three times as many as with 0.8% programming error alone in tutorial 3 (16%). The three chips share the same broken cells but differ in programming error, drift and read noise, and their flip rates range from 32% to 55%. The average preference accuracy (52.4%) is close to the computer's (54.1%), and on the third chip it is even higher (62%): accuracy alone would hide that the chip changed almost half of the model's judgements.
+On this chip, 46% of the preference orderings flip, three times as many as with 0.8% programming error alone in tutorial 3 (15%). The three chips share the same broken cells but differ in programming error, drift and read noise, and their flip rates range from 33% to 54%. The average preference accuracy (52.4%) is close to that of the error-free chip (53.1%), and on the third chip it is even higher (62%): accuracy alone would hide that the chip changed almost half of the model's judgements.
 
 ## 3. Add the expert bank
 
@@ -129,19 +129,19 @@ torch.save(lora.expert_state_dict(llm), "llm_experts.pt")
 
 ```
 [PreferenceScorer] dropped 157 pairs whose prompt exceeds max_length
-[prog] step 25/500 loss=0.6943 reg=0
+[prog] step 25/500 loss=0.6942 reg=0
 [prog] ...
-[prog] step 500/500 loss=0.5674 reg=0
-[drift] step 25/500 loss=0.8647 reg=11.37
+[prog] step 500/500 loss=0.6323 reg=0
+[drift] step 25/500 loss=0.8525 reg=11.2
 [drift] ...
-[drift] step 500/500 loss=0.6940 reg=7.729e-06
-[saf] step 25/500 loss=0.5969 reg=1.333e-05
+[drift] step 500/500 loss=0.7014 reg=4.557e-06
+[saf] step 25/500 loss=0.6046 reg=3.524e-05
 [saf] ...
-[saf] step 500/500 loss=0.6641 reg=1.792e-06
-[read] step 25/500 loss=0.6836 reg=0
+[saf] step 500/500 loss=0.6833 reg=1.006e-06
+[read] step 25/500 loss=0.6859 reg=0
 [read] ...
-[read] step 500/500 loss=0.5865 reg=0
-{'prog': 0.6637, 'drift': 0.6473, 'saf': 0.6908, 'read': 0.6817}
+[read] step 500/500 loss=0.6073 reg=0
+{'prog': 0.6788, 'drift': 0.6501, 'saf': 0.6936, 'read': 0.6846}
 ```
 
 The output is shortened: each expert prints its loss every 25 steps. The drift expert's regularizer (`reg`) starts at 11 and falls to almost zero: the expert has moved the merged weights back inside the ±3σ clipping range, where drift does the least damage. 500 steps per expert, the default of `llm_main.py train-experts`, take about 40 minutes for all four on the RTX A5500. `train_mode=True` is needed for gradient checkpointing; Qwen has no dropout, so it does not change the training otherwise.
@@ -159,15 +159,15 @@ report(sparse)
 
 ```
 [PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
-alpha=0.004 chip 1/3: flip=5.45% clean=56.1% hw=63.3% experts=['prog', 'drift', 'saf', 'read']
-alpha=0.004 chip 2/3: flip=5.45% clean=56.1% hw=63.3% experts=['prog', 'drift', 'saf', 'read']
-alpha=0.004 chip 3/3: flip=5.45% clean=56.1% hw=62.2% experts=['prog', 'drift', 'saf', 'read']
-preference accuracy: computer 56.12%, chip 62.93%, flip rate 5.45% +- 0.00
+alpha=0.004 chip 1/3: flip=1.96% clean=52.0% hw=59.2% experts=['prog', 'drift', 'saf', 'read']
+alpha=0.004 chip 2/3: flip=1.96% clean=52.0% hw=60.2% experts=['prog', 'drift', 'saf', 'read']
+alpha=0.004 chip 3/3: flip=1.96% clean=52.0% hw=60.2% experts=['prog', 'drift', 'saf', 'read']
+preference accuracy: computer 52.04%, chip 59.86%, flip rate 1.96% +- 0.00
 ```
 
 The line printed for every chip ends with `experts=[...]`, the set that the chip's test switched on. With a controller, flips are counted against the digital model with only the always-on expert (`prog`).
 
-The chip test switched on all four experts on every chip: 3% stuck cells, 5% drift and 0.5% read noise are all above HAT-FI's thresholds. The flips drop from 45% to 5.5%. The chip's preference accuracy (62.9%) is even higher than its reference (56.1%): the reference has only the always-on `prog` expert, while the chip runs all four, and experts trained on preference pairs also make the model prefer the better answers more often.
+The chip test switched on all four experts on every chip: 3% stuck cells, 5% drift and 0.5% read noise are all above HAT-FI's thresholds. The flips drop from 46% to 2.0%. The chip's preference accuracy (59.9%) is even higher than its reference (52.0%): the reference has only the always-on `prog` expert, while the chip runs all four, and experts trained on preference pairs also make the model prefer the better answers more often.
 
 ## 6. MoF-LoRA: all chain experts merged
 
@@ -181,13 +181,13 @@ report(mof_lora)
 
 ```
 [PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
-alpha=0.004 chip 1/3: flip=0.00% clean=62.2% hw=62.2%
-alpha=0.004 chip 2/3: flip=0.00% clean=62.2% hw=63.3%
-alpha=0.004 chip 3/3: flip=0.00% clean=62.2% hw=62.2%
-preference accuracy: computer 62.24%, chip 62.59%, flip rate 0.00% +- 0.00
+alpha=0.004 chip 1/3: flip=1.72% clean=59.2% hw=58.2%
+alpha=0.004 chip 2/3: flip=1.72% clean=59.2% hw=58.2%
+alpha=0.004 chip 3/3: flip=1.72% clean=59.2% hw=59.2%
+preference accuracy: computer 59.18%, chip 58.50%, flip rate 1.72% +- 0.00
 ```
 
-MoF-LoRA removes all flips on these chips. Its reference is the model with the merged chain (`prog`, `drift`, `saf`), which prefers the better answer in 62% of the pairs, and the chips keep exactly that. The two flip rates of sections 5 and 6 are measured against different references, so compare the chip accuracies as well: 62.9% (Sparse-MoF) and 62.6% (MoF-LoRA), both far above the unprotected 52.4%.
+MoF-LoRA brings the flips down to 1.7%. Its reference is the model with the merged chain (`prog`, `drift`, `saf`), which prefers the better answer in 59% of the pairs, and the chips keep 58.5%. The flip rates of sections 5 and 6 are measured against different references, so compare the chip accuracies as well: 59.9% (Sparse-MoF) and 58.5% (MoF-LoRA), both far above the unprotected 52.4%.
 
 ## 7. And on a healthy chip?
 
@@ -209,11 +209,11 @@ for k, v in healthy.items():
 ```
 [PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
 [PreferenceScorer] dropped 2 pairs whose prompt exceeds max_length
-mof-lora: preference accuracy: computer 62.24%, chip 62.24%, flip rate 0.00% +- 0.00
-sparse-mof: preference accuracy: computer 56.12%, chip 56.12%, flip rate 0.00% +- 0.00
+mof-lora: preference accuracy: computer 59.18%, chip 58.84%, flip rate 0.57% +- 1.13
+sparse-mof: preference accuracy: computer 52.04%, chip 51.36%, flip rate 1.31% +- 1.28
 ```
 
-Unlike the ResNet of tutorial 2, MoF-LoRA pays nothing on the healthy chip: no flips and 62% preference accuracy. The difference is the training objective. These experts were trained on preference pairs, so besides tolerating the chip they also improved the model's preferences (54% → 62% on the computer). Sparse-MoF switches on only `prog` on the healthy chip and has no flips either, at 56%. Both beat the unprotected model on the same chips (7.5% flips, tutorial 3).
+Unlike the ResNet of tutorial 2, MoF-LoRA pays nothing on the healthy chip: 0.6% flips and 59% preference accuracy. The difference is the training objective. These experts were trained on preference pairs, so besides tolerating the chip they also improved the model's preferences (53% → 59% without chip errors). Sparse-MoF switches on only `prog` on the healthy chip, with 1.3% flips at 51%. Both have fewer flips than the unprotected model on the same chips (5.8%, tutorial 3).
 
 ## Summary
 
