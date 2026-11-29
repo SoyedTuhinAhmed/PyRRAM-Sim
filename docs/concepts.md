@@ -77,7 +77,7 @@ An **instruction-tuned** language model (LLM) has been trained to follow instruc
 * A **preference pair** is a question with two answers, one marked better by people (from the UltraFeedback dataset).
 * The model **prefers** the answer it finds more likely.
 * **Preference accuracy:** how often the model prefers the better answer.
-* A **flip** happens when the model prefers the better answer on a normal computer, but the worse answer on the chip. The **flip rate** is the share of such pairs.
+* A **flip** happens when the chip's errors reverse the model's preference between the two answers of a pair: without the errors the model prefers the better answer, with them the worse one. The **flip rate** is the share of such pairs.
 
 A high flip rate means the chip silently changes the model's judgement: the model on the chip is no longer the model you tested.
 

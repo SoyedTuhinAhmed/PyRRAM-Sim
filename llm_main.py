@@ -154,8 +154,10 @@ def cmd_eval(args):
         relax = {"alpha_ind": 0.0}
     print(f"Evaluating {args.model} on {len(pairs)} pairs of {split}; experts={names or 'none'} "
           f"deploy={args.deploy}; {len(sim._slot_list)} tensors mapped to RRAM.")
+    reference = "ideal" if legacy else args.reference
     res = evaluate_flip_rate(sim, scorer, pairs, args.alphas, args.chips, args.fault_model,
-                             stuck_params(args), relax, drift, subset, controller, args.seed)
+                             stuck_params(args), relax, drift, subset, controller, args.seed,
+                             reference=reference)
     print("\n alpha   | flip rate (%)      | clean acc (%) | RRAM acc (%)")
     for a in args.alphas:
         r = res["per_alpha"][str(a)]
@@ -245,9 +247,13 @@ def main():
     e.add_argument("--drift", type=float, default=0.0, help="Relative drift.")
     e.add_argument("--read-alpha", type=float, default=0.0, help="Per-inference read noise.")
     e.add_argument("--select-experts", action="store_true", help="Sparse-MoF telemetry-guided selection per chip.")
+    e.add_argument("--reference", default="chip", choices=["chip", "ideal"],
+                   help="Flips are counted against the same chip without non-idealities (chip: quantized, "
+                        "no noise) or against the unquantized digital model (ideal).")
     e.add_argument("--legacy-eval", action="store_true",
                    help="Reproduce the released HARD-DPO scripts: train_prefs[:500], 50 pairs per chip, "
-                        "G 50-350 uS unquantized, every nn.Linear incl. lm_head, Qwen system prompt.")
+                        "G 50-350 uS unquantized, every nn.Linear incl. lm_head, Qwen system prompt, "
+                        "flips against the unquantized digital model.")
     e.set_defaults(fn=cmd_eval)
 
     t = sub.add_parser("train-hard-dpo", help="HARD-DPO training.")

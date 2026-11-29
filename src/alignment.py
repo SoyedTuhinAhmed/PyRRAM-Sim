@@ -214,25 +214,43 @@ def evaluate_flip_rate(
     controller=None,
     seed: int = 42,
     verbose: bool = True,
+    reference: str = "chip",
 ) -> dict:
     """
     Preference accuracy and flip rate under RRAM programming error, swept over alpha
     (sigma_G = alpha * G_max, state-independent by default [HARD-DPO, Eq. 7]).
 
-    The clean reference is the digital model as deployed (sim.write_ideal_weights: merged
-    experts and deployment clipping, no quantization or noise). Every chip is a fresh
-    sim.program(...) with the given non-idealities; with stuck_at_params and no fault_seed each
-    chip gets its own fault map. subset_size reproduces the released scripts, which draw a new
-    random subset of the pool for every chip. A SparseMoF `controller` runs one telemetry-guided
-    selection per chip before scoring; flips are then counted against the digital model with
-    only the always-on experts.
+    The clean reference is the model as deployed (merged experts and deployment clipping):
+
+        reference="chip"   on the same chip without any non-ideality, i.e. the deployed weights
+                           quantized to the chip's levels, with no programming error, relaxation,
+                           drift, stuck cells or read noise. Flips then count only the ordering
+                           changes caused by these non-idealities, so alpha=0 without other
+                           non-idealities gives zero flips.
+        reference="ideal"  the unquantized digital model (sim.write_ideal_weights); flips then
+                           also include quantization. The released HARD-DPO scripts compare
+                           against this reference (with near-continuous levels).
+
+    Every chip is a fresh sim.program(...) with the given non-idealities; with stuck_at_params and
+    no fault_seed each chip gets its own fault map. subset_size reproduces the released scripts,
+    which draw a new random subset of the pool for every chip. A SparseMoF `controller` runs one
+    telemetry-guided selection per chip before scoring; flips are then counted against the
+    deployment with only the always-on experts.
     """
+    if reference not in ("chip", "ideal"):
+        raise ValueError("reference must be 'chip' or 'ideal'.")
     encoded = scorer.encode(pairs)
     if controller is not None:
         controller.reset()  # flips are counted against the always-on deployment
-        sim.reset_analog_model()
-    sim.write_ideal_weights()
+    read_alpha = sim.read_alpha
+    if read_alpha:
+        sim.set_read_noise(0.0)  # the reference is read without noise
+    sim.reset_analog_model()     # quantized targets, no non-idealities
+    if reference == "ideal":
+        sim.write_ideal_weights()
     clean_c, clean_r = scorer.score(sim.analog_model, encoded)
+    if read_alpha:
+        sim.set_read_noise(read_alpha)
     results = {"alphas": list(alphas), "n_chips": n_chips, "per_alpha": {}}
     for alpha in alphas:
         runs = []
