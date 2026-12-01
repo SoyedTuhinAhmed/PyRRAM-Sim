@@ -1,4 +1,4 @@
-# Tutorial 3: Does an LLM Keep Its Judgement on a Chip? (Alignment and HARD-DPO)
+# Tutorial 3: Does an LLM Keep Its Preference Alignment on a CIM Chip? (Alignment and HARD-DPO)
 
 An instruction-tuned language model has learned to prefer good answers over bad ones. In this tutorial you put such a model on a simulated RRAM chip and measure how often the chip silently reverses one of its preferences. Then you train the model with HARD-DPO so that this stops happening. You work through the `alignment` module step by step: preference pairs, scoring, flip rate, training and deployment.
 
